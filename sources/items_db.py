@@ -6,8 +6,7 @@ paczka danych zasilana bezpośrednio danymi z gry (Warframe Public Export) - zaw
 opis/lokalizację dropu, kategorię, komponenty i pole "parents" (w czym item jest
 używany jako składnik craftingu). Bardziej stabilne niż parsowanie prozy z wiki.
 
-Plik All.json ma ~54 MB, więc cache'ujemy go lokalnie na WFCD_CACHE_TTL_HOURS.
-Zweryfikowane w tym środowisku: endpoint odpowiada 200 i zwraca oczekiwany schemat.
+Zbiorczy katalog pochodzi z API WarframeStat. Repozytorium WFCD zawiera pliki kategorii.
 """
 
 from __future__ import annotations
@@ -24,8 +23,8 @@ from config import CACHE_DIR, WFCD_CACHE_TTL_HOURS, USER_AGENT
 
 log = logging.getLogger(__name__)
 
-ALL_ITEMS_URL = "https://raw.githubusercontent.com/WFCD/warframe-items/master/data/json/All.json"
-CACHE_FILE = CACHE_DIR / "wfcd_all_items.json"
+ALL_ITEMS_URL = "https://api.warframestat.us/items"
+CACHE_FILE = CACHE_DIR / "wfcd_items_v2.json"
 
 _index: dict[str, dict[str, Any]] | None = None  # lazy-loaded, normalized-name -> item dict
 
@@ -37,12 +36,18 @@ def _cache_is_fresh() -> bool:
     return age_hours < WFCD_CACHE_TTL_HOURS
 
 
-def _download_all_items() -> None:
-    log.info("Pobieram WFCD warframe-items All.json (~54MB, raz na %dh)...", WFCD_CACHE_TTL_HOURS)
+def _download_all_items() -> list[dict[str, Any]]:
+    log.info("Pobieram katalog WFCD (raz na %dh)...", WFCD_CACHE_TTL_HOURS)
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     resp = requests.get(ALL_ITEMS_URL, headers={"User-Agent": USER_AGENT}, timeout=60)
     resp.raise_for_status()
-    CACHE_FILE.write_bytes(resp.content)
+    items = resp.json()
+    if not isinstance(items, list) or not items or not all(isinstance(i, dict) for i in items):
+        raise ValueError("Nieprawidłowy katalog WFCD")
+    tmp = CACHE_FILE.with_suffix(".tmp")
+    tmp.write_bytes(resp.content)
+    tmp.replace(CACHE_FILE)
+    return items
 
 
 def _normalize(name: str) -> str:
@@ -63,11 +68,14 @@ def _load_index() -> dict[str, dict[str, Any]]:
     if _index is not None:
         return _index
 
-    if not _cache_is_fresh():
-        _download_all_items()
-
-    with open(CACHE_FILE, encoding="utf-8") as f:
-        items = json.load(f)
+    if _cache_is_fresh():
+        try:
+            with open(CACHE_FILE, encoding="utf-8") as f:
+                items = json.load(f)
+        except (OSError, ValueError):
+            items = _download_all_items()
+    else:
+        items = _download_all_items()
 
     idx: dict[str, dict[str, Any]] = {}
     for item in items:
