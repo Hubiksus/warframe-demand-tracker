@@ -1,198 +1,228 @@
-"""
-Wrapper na oficjalne (publiczne, nieautoryzowane) API warframe.market.
-
-POPRAWKA (po realnym teście u Huberta): stare API v1 zwraca 404 - v1 zostało
-wyłączone. Dokumentacja (https://docs.warframe.market/) potwierdza:
-  "The legacy v1 API is deprecated and unsupported."
-
-Przepisane na v2, potwierdzone w dokumentacji:
-  GET /v2/items                       - lista wszystkich itemów (pole 'slug', nie 'url_name')
-  GET /v2/orders/item/{slug}          - aktywne oferty dla itemu
-
-NIE POTWIERDZONE w 100% (dokumentacja v2 nie wystawia jeszcze publicznie strony
-dla statystyk historycznych w momencie pisania tego kodu):
-  GET /v1/items/{slug}/statistics     - próbujemy starego v1 jako best-effort;
-                                         jeśli zwróci 404, kod NIE wywala się -
-                                         po prostu volume_48h/90d wychodzi 0,
-                                         a Market Demand Index liczy się z pozostałych sygnałów.
-
-"""
+"""Publiczne oferty PC, opcjonalna historia i dzienne zestawienie TOP 5."""
 
 from __future__ import annotations
 
-import time
 import logging
-from typing import Any
+import threading
+import time
+from collections import defaultdict
+from datetime import datetime, timezone
 
 import requests
 
-from config import USER_AGENT
+from config import LIVE_TTL_SECONDS, USER_AGENT
 
 log = logging.getLogger(__name__)
+API = "https://api.warframe.market"
+SNAPSHOT = (
+    "https://git.yumeo.dev/Yumeo/wfmarket-prices/raw/branch/main/data/warframe-market-prices.json"
+)
+SESSION = requests.Session()
+SESSION.headers.update(
+    {"User-Agent": USER_AGENT, "Accept": "application/json", "Platform": "pc", "Language": "en"}
+)
+_lock = threading.Lock()
+_next_request = 0.0
+_catalog = None
+_snapshot = None
 
-BASE_URL_V2 = "https://api.warframe.market/v2"
-BASE_URL_V1 = "https://api.warframe.market/v1"  # tylko jako fallback dla statistics
 
-HEADERS = {
-    "accept": "application/json",
-    "Platform": "pc",
-    "Language": "en",
-    "User-Agent": USER_AGENT,
-}
-
-REQUEST_DELAY = 0.4  # bezpieczny margines pod limit 3 req/s
-MAX_RETRIES = 3
+class MarketError(RuntimeError):
+    pass
 
 
-def _get(url: str) -> dict[str, Any] | None:
-    """GET z retry/backoff. Zwraca cały zdekodowany JSON (nie tylko payload/data)."""
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            resp = requests.get(url, headers=HEADERS, timeout=15)
-        except requests.RequestException as exc:
-            log.warning("Network error on %s (attempt %d/%d): %s", url, attempt, MAX_RETRIES, exc)
-            time.sleep(REQUEST_DELAY * attempt)
-            continue
-
-        if resp.status_code == 200:
-            time.sleep(REQUEST_DELAY)
+def _get(path):
+    """Jeden limit dla katalogu, ofert, historii i ponowień."""
+    global _next_request
+    with _lock:
+        for attempt in range(3):
+            time.sleep(max(0, _next_request - time.monotonic()))
+            _next_request = time.monotonic() + 0.35
             try:
-                return resp.json()
-            except ValueError:
-                log.warning("Odpowiedź z %s nie jest poprawnym JSON-em", url)
-                return None
+                response = SESSION.get(API + path, timeout=15)
+                if response.status_code == 429 or response.status_code >= 500:
+                    delay = response.headers.get("Retry-After", "")
+                    wait = max(2**attempt, int(delay) if delay.isdigit() else 0)
+                    _next_request = time.monotonic() + wait
+                    if attempt < 2:
+                        continue
+                response.raise_for_status()
+                body = response.json()
+                if not isinstance(body, dict) or body.get("error"):
+                    raise MarketError(f"Błędna odpowiedź API dla {path}")
+                return body
+            except (requests.RequestException, ValueError) as exc:
+                if isinstance(exc, (requests.Timeout, requests.ConnectionError)) and attempt < 2:
+                    _next_request = time.monotonic() + 2**attempt
+                    continue
+                raise MarketError(f"Nie udało się pobrać {path} ({exc})") from exc
 
-        if resp.status_code == 429:
-            wait = 2 ** attempt
-            log.warning("Rate limited na %s, czekam %ds", url, wait)
-            time.sleep(wait)
-            continue
 
-        if resp.status_code == 404:
-            log.warning("404 na %s", url)
+def get_all_items():
+    global _catalog
+    if _catalog and time.monotonic() - _catalog[0] < 3600:
+        return _catalog[1]
+    raw = _get("/v2/items").get("data")
+    if not isinstance(raw, list) or not raw:
+        raise MarketError("Brak katalogu warframe.market.")
+    items = []
+    for item in raw:
+        name = item.get("name") or item.get("i18n", {}).get("en", {}).get("name")
+        if item.get("slug") and name:
+            items.append(
+                {
+                    "slug": item["slug"],
+                    "item_name": name,
+                    "id": item["id"],
+                    "tags": item.get("tags", []),
+                    "tradable": item.get("tradable"),
+                }
+            )
+    if not items:
+        raise MarketError("Nieznany format katalogu warframe.market.")
+    _catalog = time.monotonic(), items
+    return items
+
+
+def daily_orders():
+    global _snapshot
+    if _snapshot and time.monotonic() - _snapshot[0] < 900:
+        return _snapshot[1]
+    try:
+        response = requests.get(SNAPSHOT, headers={"User-Agent": USER_AGENT}, timeout=25)
+        response.raise_for_status()
+        data = response.json()
+        stamp = data["generatedAt"]
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if not -300 <= age.total_seconds() <= 36 * 3600:
+            raise MarketError("Zestawienie dzienne jest nieaktualne. Wybierz skan bieżący.")
+        if data["source"]["apiBase"] != API + "/v2":
+            raise MarketError("Nieznane źródło zestawienia.")
+        by_id = {i["itemId"]: i for i in data["items"] if i.get("topOrders")}
+        if not by_id:
+            raise MarketError("Brak dziennych ofert.")
+        _snapshot = time.monotonic(), (stamp, by_id)
+        return _snapshot[1]
+    except (requests.RequestException, KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise MarketError("Zestawienie dzienne niedostępne. Wybierz skan bieżący.") from exc
+
+
+def variant(row):
+    rank = row.get("rank", row.get("mod_rank"))
+    if rank is not None:
+        return f"R{rank}"
+    if row.get("subtype"):
+        return row["subtype"]
+    if any(k in row for k in ("cyanStars", "amberStars", "cyan_stars", "amber_stars")):
+        return "C{} A{}".format(
+            row.get("cyanStars", row.get("cyan_stars", 0)),
+            row.get("amberStars", row.get("amber_stars", 0)),
+        )
+    return ""
+
+
+def buy_activity(buys, stamp):
+    """Jedna oferta waży najwyżej 1. Waga maleje o połowę co dobę od aktualizacji."""
+    if not buys:
+        return 0
+    observed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    activity = 0.0
+    for order in buys:
+        try:
+            updated = datetime.fromisoformat(order["updatedAt"].replace("Z", "+00:00"))
+            age = max(0, (observed - updated).total_seconds())
+        except (KeyError, ValueError, TypeError, AttributeError):
             return None
-
-        log.warning("Nieoczekiwany status %d na %s", resp.status_code, url)
-        time.sleep(REQUEST_DELAY * attempt)
-
-    log.error("Poddaję się przy %s po %d próbach", url, MAX_RETRIES)
-    return None
+        activity += 2 ** (-age / 86400)
+    return round(activity, 5)
 
 
-def get_all_items() -> list[dict[str, Any]]:
-    """
-    Pełna lista itemów z warframe.market (v2). Każdy item ma m.in. 'slug' i 'i18n'
-    (nazwa w różnych językach - angielska pod i18n['en']['name'] wg modelu v2).
-    Zwraca listę znormalizowaną do kluczy: slug, item_name.
-    """
-    body = _get(f"{BASE_URL_V2}/items")
-    if not body:
-        return []
+def summarize(orders, stats, stamp, source):
+    """Cena za sztukę. Puste okresy bez obserwacji pozostają puste."""
+    groups = defaultdict(lambda: {"buy": [], "sell": [], "48hours": [], "90days": []})
+    for order in orders:
+        if source == "live" and (order.get("user") or {}).get("status") not in ("online", "ingame"):
+            continue
+        if not order.get("visible", True) or order.get("type") not in ("buy", "sell"):
+            continue
+        if not all(
+            isinstance(n, int) and n > 0
+            for n in (order.get("platinum"), order.get("quantity"), order.get("perTrade", 1))
+        ):
+            continue
+        groups[variant(order)][order["type"]].append(order)
+    for period in ("48hours", "90days"):
+        for entry in (stats or {}).get(period, []):
+            if isinstance(entry.get("volume"), int) and entry["volume"] >= 0:
+                groups[variant(entry)][period].append(entry["volume"])
 
-    raw_items = body.get("data", [])
-    if not raw_items:
-        log.warning("GET /v2/items zwrócił pustą listę lub nieoczekiwany kształt: %s", list(body.keys()))
-        return []
-
-    normalized = []
-    for item in raw_items:
-        slug = item.get("slug")
-        # Nazwa bywa albo bezpośrednio w 'name', albo zagnieżdżona w i18n - próbujemy obu
-        name = item.get("name") or (item.get("i18n", {}).get("en", {}).get("name"))
-        if slug and name:
-            normalized.append({"slug": slug, "item_name": name})
-    return normalized
-
-
-def find_matching_item_name(query: str, all_items: list[dict[str, Any]]) -> str | None:
-    """Znajdź najlepiej pasującą nazwę itemu dla starego slug/aliasu."""
-    normalized_query = query.replace("_", " ").strip().lower()
-    exact_matches = [item for item in all_items if item["slug"] == query]
-    if exact_matches:
-        return exact_matches[0]["item_name"]
-
-    by_name = [item for item in all_items if item["item_name"].strip().lower() == normalized_query]
-    if by_name:
-        return by_name[0]["item_name"]
-
-    fuzzy = [item for item in all_items if normalized_query in item["slug"] or normalized_query in item["item_name"].lower()]
-    if fuzzy:
-        return fuzzy[0]["item_name"]
-
-    return None
-
-
-def get_orders(slug: str) -> list[dict[str, Any]]:
-    """Aktywne oferty (kupno + sprzedaż) dla itemu, v2: GET /v2/orders/item/{slug}."""
-    body = _get(f"{BASE_URL_V2}/orders/item/{slug}")
-    if not body:
-        return []
-    return body.get("data", [])
+    rows = []
+    for label, group in groups.items():
+        buys, sells = group["buy"], group["sell"]
+        prices = sorted(o["platinum"] / o.get("perTrade", 1) for o in sells)[:5]
+        recent, days = group["48hours"], group["90days"]
+        rows.append(
+            {
+                "variant": label,
+                "source": source,
+                "observed_at": stamp,
+                "lowest_sell_price": round(prices[0], 3) if prices else None,
+                "avg_sell_price_top5": round(sum(prices) / len(prices), 3) if prices else None,
+                "highest_buy_price": round(
+                    max(o["platinum"] / o.get("perTrade", 1) for o in buys), 3
+                )
+                if buys
+                else None,
+                "buy_orders_count": len(buys),
+                "sell_orders_count": len(sells),
+                "buy_activity": buy_activity(buys, stamp),
+                "total_buy_quantity": sum(o["quantity"] for o in buys),
+                "volume_48h": sum(recent) if recent else None,
+                "volume_90d_avg": round(sum(days) / len(days), 2) if days else None,
+                "days_reported": len(days) or None,
+            }
+        )
+    return rows
 
 
-def get_statistics(slug: str) -> dict[str, Any]:
-    """
-    Best-effort: v1 statistics endpoint. Może nie istnieć / zwrócić 404 skoro
-    v1 jest wyłączane. Jeśli tak, zwracamy pusty dict - reszta pipeline'u
-    działa dalej (Demand Score po prostu nie uwzględni wolumenu).
-    """
-    body = _get(f"{BASE_URL_V1}/items/{slug}/statistics")
-    if not body:
-        return {}
-    return body.get("payload", {}).get("statistics_closed", {})
+def snapshot_rows(item, snapshot):
+    stamp, by_id = snapshot
+    record = by_id.get(item["id"])
+    if not record or record.get("slug") != item["slug"]:
+        raise MarketError("Brak przedmiotu w zestawieniu.")
+    top = record["topOrders"]
+    if not all(isinstance(top.get(side), list) for side in ("buy", "sell")):
+        raise MarketError("Brak danych TOP 5.")
+    orders = top["buy"] + top["sell"]
+    if any(o.get("itemId") != item["id"] for o in orders):
+        raise MarketError("Niezgodne ID przedmiotu.")
+    return summarize(orders, None, stamp, "daily")
 
 
-def get_item_details(slug: str) -> dict[str, Any]:
-    """Szczegóły itemu v2, w tym informacja czy jest tradowalny."""
-    body = _get(f"{BASE_URL_V2}/items/{slug}")
-    if not body:
-        return {}
-    return body.get("data", {})
+_live = {}
 
 
-def _order_platinum(order: dict[str, Any]) -> int | None:
-    return order.get("platinum")
-
-
-def _order_type(order: dict[str, Any]) -> str | None:
-    return order.get("type") or order.get("order_type")
-
-
-def _order_user_status(order: dict[str, Any]) -> str | None:
-    user = order.get("user", {})
-    return user.get("status") if isinstance(user, dict) else None
-
-
-def summarize_item(slug: str, use_statistics: bool = True) -> dict[str, Any]:
-    """Ujednolicone dane rynkowe dla jednego itemu - patrz market.py docstring modułu."""
-    orders = get_orders(slug)
-    details = get_item_details(slug)
-    tradable = details.get("tradable")
-
-    sell_orders = sorted(
-        (o for o in orders if _order_type(o) == "sell" and _order_user_status(o) in ("ingame", "online")),
-        key=lambda o: _order_platinum(o) or 10**9,
-    )
-    buy_orders = [o for o in orders if _order_type(o) == "buy"]
-
-    lowest_sell = _order_platinum(sell_orders[0]) if sell_orders else None
-    top5 = sell_orders[:5]
-    prices = [p for o in top5 if (p := _order_platinum(o)) is not None]
-    avg_sell_top5 = round(sum(prices) / len(prices), 1) if prices else None
-
-    stats = get_statistics(slug)
-    vol_48h = sum(entry.get("volume", 0) for entry in stats.get("48hours", []))
-    entries_90d = stats.get("90days", [])
-    vol_90d_avg = round(sum(e.get("volume", 0) for e in entries_90d) / len(entries_90d), 2) if entries_90d else 0
-
-    return {
-        "slug": slug,
-        "tradable": tradable,
-        "lowest_sell_price": lowest_sell,
-        "avg_sell_price_top5": avg_sell_top5,
-        "buy_orders_count": len(buy_orders),
-        "sell_orders_count": len(sell_orders),
-        "total_buy_quantity": sum(o.get("quantity", 1) for o in buy_orders),
-        "volume_48h": vol_48h,
-        "volume_90d_avg": vol_90d_avg,
-    }
+def live_rows(slug, use_statistics=True, refresh=False):
+    key = slug, use_statistics
+    cached = _live.get(key)
+    if not refresh and cached and time.monotonic() - cached[0] < LIVE_TTL_SECONDS:
+        return cached[1], True, False
+    _live.pop(key, None)
+    orders = _get(f"/v2/orders/item/{slug}").get("data")
+    if not isinstance(orders, list):
+        raise MarketError(f"Brak odpowiedzi z ofertami {slug}.")
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    stats = None
+    if use_statistics:
+        try:
+            stats = _get(f"/v1/items/{slug}/statistics")["payload"]["statistics_closed"]
+            if not all(isinstance(stats[k], list) for k in ("48hours", "90days")):
+                raise MarketError("Nieprawidłowy format historii.")
+        except (MarketError, KeyError, TypeError) as exc:
+            log.warning("Brak historii %s: %s", slug, exc)
+            stats = None
+    rows = summarize(orders, stats, stamp, "live")
+    failed = use_statistics and stats is None
+    if not failed:
+        _live[key] = time.monotonic(), rows
+    return rows, False, failed

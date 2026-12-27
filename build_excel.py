@@ -1,181 +1,112 @@
-"""
-Buduje warframe_demand_tracker.xlsx.
+"""Ranking zgodny z podglądem także przed przeliczeniem w Excelu."""
 
-Market Demand Index NIE jest wpisywany jako gotowa liczba z Pythona - jest formułą Excela,
-która liczy logarytmiczną normalizację na żywo z kolumn J/K/F i wag z P2:Q4. Dzięki temu:
-  - jeśli dopiszesz/usuniesz wiersz i przeliczysz zakres, indeks się zaktualizuje
-  - możesz zmienić wagi bezpośrednio w Excelu (żółte komórki) bez odpalania Pythona
-
-Kolory: niebieski tekst = dane wejściowe (hardcoded), czarny = formuły,
-żółte tło = komórki do edycji (wag).
-"""
-
-from __future__ import annotations
-
-import datetime as dt
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
-from config import TRADABLE_ONLY
-from openpyxl import Workbook
-from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-from openpyxl.utils import get_column_letter
-from openpyxl.formatting.rule import ColorScaleRule
+from xlsxwriter import Workbook
 
-FONT_NAME = "Arial"
-HEADER_FILL = PatternFill("solid", fgColor="1F4E78")
-HEADER_FONT = Font(name=FONT_NAME, bold=True, color="FFFFFF", size=10)
-INPUT_FONT = Font(name=FONT_NAME, color="0000FF", size=10)         # niebieski = hardcoded input
-FORMULA_FONT = Font(name=FONT_NAME, color="000000", size=10)       # czarny = formuła
-NOTE_FONT = Font(name=FONT_NAME, color="000000", size=9, italic=True)
-YELLOW_FILL = PatternFill("solid", fgColor="FFFF00")
-THIN_BORDER = Border(*(Side(style="thin", color="CCCCCC"),) * 4)
-
-COLUMNS = [
-    ("Rank", 6),
-    ("Item", 22),
-    ("Category", 14),
-    ("Lowest Sell (plat)", 15),
-    ("Avg Top5 Sell (plat)", 16),
-    ("Buy Orders Count", 14),
-    ("Sell Orders Count", 14),
-    ("Volume 48h", 12),
-    ("Volume 90d avg/day", 16),
-    ("Sales Count", 14),
-    ("Avg Sell Price", 14),
-    ("Crafting Uses Count", 16),
-    ("Market Demand Index", 18),
-    ("Grind Efficiency (plat/min)", 20),
-    ("Used In (Crafting)", 40),
-    ("Overframe Usage", 20),
-    ("Acquisition Note", 55),
-    ("Last Updated", 18),
-]
+from demand import METRICS, weights
 
 
-def build_workbook(rows: list[dict], output_path: Path, report_name: str | None = None) -> None:
-    wb = Workbook()
-    ws = wb.active
-    report_title = report_name or "Demand Tracker"
-    ws.title = report_title[:31]
-    wb.properties.title = report_title
-    wb.properties.subject = "Warframe demand tracker"
-
-    # --- Header ---
-    for col_idx, (title, width) in enumerate(COLUMNS, start=1):
-        cell = ws.cell(row=1, column=col_idx, value=title)
-        cell.font = HEADER_FONT
-        cell.fill = HEADER_FILL
-        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-        ws.column_dimensions[get_column_letter(col_idx)].width = width
-    ws.row_dimensions[1].height = 30
-    ws.freeze_panes = "A2"
-
-    n = len(rows)
-    first_row, last_row = 2, n + 1
-
-    # --- Data rows (hardcoded inputs, blue) ---
-    now_str = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
-    for i, row in enumerate(rows):
-        r = first_row + i
-        values = [
-            row.get("rank"),
-            row.get("item_name"),
-            row.get("category"),
-            row.get("lowest_sell_price"),
-            row.get("avg_sell_price_top5"),
-            row.get("buy_orders_count", 0),
-            row.get("sell_orders_count", 0),
-            row.get("volume_48h", 0),
-            row.get("volume_90d_avg", 0),
-            row.get("sales_count", 0),
-            row.get("avg_sell_price", 0),
-            row.get("crafting_uses_count", 0),
-            None,  # Market Demand Index - formuła, patrz niżej
-            row.get("estimated_grind_yield"),
-            row.get("crafting_uses_text", ""),
-            row.get("overframe_usage_text", "N/A (Overframe wyłączony w config.py)"),
-            row.get("acquisition_note", ""),
-            now_str,
-        ]
-        for col_idx, val in enumerate(values, start=1):
-            cell = ws.cell(row=r, column=col_idx, value=val)
-            cell.font = INPUT_FONT if col_idx != 13 else FORMULA_FONT
-            cell.border = THIN_BORDER
-            if col_idx in (13, 15):
-                cell.alignment = Alignment(wrap_text=True, vertical="top")
-            if col_idx in (4, 5, 11):
-                cell.number_format = '#,##0"p"'
-            if col_idx == 14:
-                cell.number_format = '#,##0.00'
-
-    # --- Market Demand Index formula (kolumna M = 13), logarytmiczna normalizacja na żywo ---
-    def norm(col_letter: str, r: int) -> str:
-        rng = f"${col_letter}${first_row}:${col_letter}${last_row}"
-        return (
-            f"IF(MAX({rng})<=0,0,LOG10({col_letter}{r}+1)/LOG10(MAX({rng})+1)*100)"
-        )
-
-    for i in range(n):
-        r = first_row + i
-        formula = (
-            f"={norm('J', r)}*$Q$2"
-            f"+{norm('K', r)}*$Q$3"
-            f"+{norm('F', r)}*$Q$4"
-        )
-        cell = ws.cell(row=r, column=13, value=formula)
-        cell.font = FORMULA_FONT
-        cell.number_format = "0.0"
-        cell.border = THIN_BORDER
-
-    # --- Panel wag (P/Q), żółte = edytowalne ---
-    ws["P1"] = "Wagi Market Demand Index"
-    ws["P1"].font = Font(name=FONT_NAME, bold=True, size=10)
-    weight_labels = [
-        ("Sales Velocity", 0.50),
-        ("Avg Sell Price", 0.30),
-        ("Buy Order Demand", 0.20),
-    ]
-    for i, (label, default) in enumerate(weight_labels):
-        r = 2 + i
-        ws.cell(row=r, column=16, value=label).font = FORMULA_FONT
-        wcell = ws.cell(row=r, column=17, value=default)
-        wcell.font = INPUT_FONT
-        wcell.fill = YELLOW_FILL
-        wcell.number_format = "0.00"
-    ws["P6"] = "Suma wag (powinno = 1.00)"
-    ws["P6"].font = NOTE_FONT
-    ws["Q6"] = "=SUM(Q2:Q4)"
-    ws["Q6"].font = FORMULA_FONT
-    ws.column_dimensions["P"].width = 20
-    ws.column_dimensions["Q"].width = 10
-
-    # --- Conditional formatting: Market Demand Index jako color scale ---
-    if n >= 1:
-        ws.conditional_formatting.add(
-            f"M{first_row}:M{last_row}",
-            ColorScaleRule(
-                start_type="min", start_color="F8696B",
-                mid_type="percentile", mid_value=50, mid_color="FFEB84",
-                end_type="max", end_color="63BE7B",
-            ),
-        )
-
-    # --- Legenda ---
-    legend_row = last_row + 3
-    ws.cell(row=legend_row, column=1, value="Legenda:").font = Font(name=FONT_NAME, bold=True, size=9)
-    legend_lines = [
-        "Niebieski tekst = dane wejściowe z warframe.market / WFCD warframe-items (nadpisywane przy każdym uruchomieniu main.py)",
-        "Czarny tekst = formuła Excela (Market Demand Index liczy się na żywo z kolumn J/K/F i wag w Q2:Q4)",
-        "Żółte komórki (Q2:Q4) = wagi Market Demand Index - możesz je zmienić ręcznie w Excelu, indeks przeliczy się automatycznie",
-        "Overframe Usage = eksperymentalny sygnał z overframe.gg, wyłączony domyślnie (patrz README.md)",
-        "Grind Efficiency (plat/min) to przybliżony wskaźnik oparty na średniej cenie oraz czasie grindowania z WFCD; traktuj jako orientacyjny.",
-    ]
-    if TRADABLE_ONLY:
-        legend_lines.append("Arkusz zawiera tylko przedmioty tradowalne z warframe.market.")
-    else:
-        legend_lines.append("Arkusz może zawierać również przedmioty niehandlowalne.")
-    for i, line in enumerate(legend_lines):
-        ws.cell(row=legend_row + 1 + i, column=1, value=line).font = NOTE_FONT
-
+def build_workbook(rows, output_path, report_name="Indeks popytu"):
+    if not rows:
+        raise ValueError("Brak wyników do eksportu.")
+    output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    wb.save(output_path)
+    with NamedTemporaryFile(dir=output_path.parent, suffix=".xlsx", delete=False) as f:
+        tmp = Path(f.name)
+    try:
+        with Workbook(
+            tmp, {"in_memory": True, "strings_to_formulas": False, "strings_to_urls": False}
+        ) as wb:
+            write_report(wb, rows, report_name)
+        tmp.replace(output_path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def write_report(wb, rows, report_name):
+    daily = rows[0]["source"] == "daily"
+    history = rows[0]["history"]
+    sheet = wb.add_worksheet("Ranking")
+    notes = wb.add_worksheet("Metoda")
+    header = wb.add_format(
+        {"bg_color": "#153349", "font_color": "white", "bold": True, "valign": "vcenter"}
+    )
+    number = wb.add_format({"num_format": "0.0", "bold": True})
+    editable = wb.add_format({"num_format": "0%", "bg_color": "#FFF1A3"})
+    source = "Yumeo • TOP 5 dziennie" if daily else "warframe.market • PC"
+    columns = [
+        ("Lp.", "rank", 7),
+        ("Przedmiot", "item_name", 38),
+        ("Wariant", "variant", 15),
+        ("Min. sprz. / szt.", "lowest_sell_price", 18),
+        ("Śr. 5 / szt.", "avg_sell_price_top5", 15),
+        ("Kupno ≤5" if daily else "Kupno online", "buy_orders_count", 17),
+        ("Sprzedaż ≤5" if daily else "Sprzedaż online", "sell_orders_count", 19),
+        ("Wol. 48 h", "volume_48h", 13),
+        ("Śr. / aktywny dzień", "volume_90d_avg", 22),
+        ("Dni z danymi", "days_reported", 16),
+        ("Maks. kup. / szt.", "highest_buy_price", 19),
+        ("Kupno (szt.)", "total_buy_quantity", 16),
+        ("Indeks", "market_demand_index", 12),
+        ("Szac. plat/min", "estimated_grind_yield", 17),
+        ("Kategoria", "category", 32),
+        ("Overframe", "overframe_usage_text", 25),
+        ("Jak zdobyć", "acquisition_note", 64),
+        ("Czas źródła UTC", "observed_at", 32),
+        ("Użycie", "crafting_uses_text", 46),
+        ("Źródło", "source", 29),
+        ("Aktywność kupna", "buy_activity", 21),
+        ("Slug", "slug", 40),
+    ]
+    sheet.freeze_panes(1, 3)
+    sheet.set_row(0, 27)
+    for col, (title, _, width) in enumerate(columns):
+        sheet.write(0, col, title, header)
+        sheet.set_column(col, col, width)
+    sheet.set_column("W:X", 14, None, {"hidden": True})
+    sheet.write_row("W1", ["Sygnał 1", "Sygnał 2"], header)
+    for i, row in enumerate(rows, 1):
+        sheet.write_row(
+            i, 0, [source if key == "source" else row.get(key) for _, key, _ in columns]
+        )
+        if row["signals"]:
+            sheet.write_row(i, 22, row["signals"])
+            formula = (
+                f"=IF(SUM(Metoda!$B$2:$B$3)>0,ROUND((W{i + 1}*Metoda!$B$2+"
+                f'X{i + 1}*Metoda!$B$3)/SUM(Metoda!$B$2:$B$3),1),"")'
+            )
+            sheet.write_formula(i, 12, formula, number, row["market_demand_index"])
+    sheet.autofilter(0, 0, len(rows), len(columns) - 1)
+    sheet.conditional_format(
+        1,
+        12,
+        len(rows),
+        12,
+        {"type": "2_color_scale", "min_color": "#F1F6FA", "max_color": "#42CFAC"},
+    )
+    notes.set_column("A:A", 110)
+    notes.set_column("B:B", 15)
+    notes.write_row("A1", ["Sygnały indeksu • " + source, "Waga"], header)
+    for i, (key, weight) in enumerate(weights(history).items(), 1):
+        notes.write(i, 0, METRICS[key])
+        notes.write(i, 1, weight, editable)
+    for i, line in enumerate(
+        [
+            "Sortowanie przy eksporcie • " + report_name,
+            "Indeks 0–100 jest względny. Sygnały w W i X obliczono logarytmicznie przed ograniczeniem wyników.",
+            "Aktywność kupna sumuje wagi ofert. Waga spada z 1 o połowę co dobę od aktualizacji.",
+            "Po edycji wag posortuj ponownie. Puste pole oznacza brak danych. Ceny w platynie za sztukę.",
+            "Wolumen oznacza zgłoszone zamknięcia w warframe.market. Średnia obejmuje dni z wpisami w oknie 90 dni.",
+            "R oznacza rangę, C i A liczbę gwiazdek cyan i amber. Plat/min jest szacunkiem.",
+            "https://git.yumeo.dev/Yumeo/wfmarket-prices"
+            if daily
+            else "https://api.warframe.market",
+            "Próbka do 5 ofert każdej strony na przedmiot, przed rozdzieleniem wariantów."
+            if daily
+            else "Oferty użytkowników online i w grze w chwili pobrania. Historia z API v1, jeśli dostępna.",
+        ],
+        4,
+    ):
+        notes.write(i, 0, line)

@@ -1,10 +1,9 @@
 @echo off
-REM Build a Windows executable for the WF Tracker using PyInstaller.
-SETLOCAL
-"%~dp0\.venv\Scripts\python.exe" -m PyInstaller --onefile --name wf_tracker --add-data "wf_tracker\templates;templates" --add-data "wf_tracker\sources;sources" --add-data "wf_tracker\cache;cache" --add-data "wf_tracker\output;output" wf_tracker\main.py
-IF %ERRORLEVEL% NEQ 0 (
-  echo Build failed.
-  EXIT /B %ERRORLEVEL%
+setlocal
+cd /d "%~dp0"
+if not exist ".venv\Scripts\python.exe" (
+  py -3 -m venv .venv || exit /b 1
 )
-echo Build complete. Executable is in dist\wf_tracker.exe
-ENDLOCAL
+".venv\Scripts\python.exe" -m pip install -r requirements.txt pyinstaller || exit /b 1
+".venv\Scripts\python.exe" -m PyInstaller --noconfirm pyinstaller.spec || exit /b 1
+echo Gotowe dist\wf_tracker.exe

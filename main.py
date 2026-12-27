@@ -1,291 +1,201 @@
-"""
-Uruchom: python main.py
-
-Pipeline:
-  1. warframe.market: mapuje url_name -> item_name, ciągnie orders + statistics
-  2. WFCD warframe-items: kategoria, crafting uses ("parents"), acquisition note
-  3. (opcjonalnie) Overframe: sygnał użycia w buildach
-  4. Liczy input do Market Demand Index (sama normalizacja/formuła siedzi w Excelu, patrz build_excel.py)
-  5. Zapisuje output/warframe_demand_tracker.xlsx
-
-Do automatycznego, cyklicznego odpalania: patrz README.md (Windows Task Scheduler / cron).
-"""
+"""Jeden skan dla CLI i aplikacji lokalnej."""
 
 from __future__ import annotations
 
-import datetime as dt
+import argparse
 import json
 import logging
-import sys
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from tempfile import NamedTemporaryFile
 
-from config import (
-    WATCHLIST,
-    OUTPUT_XLSX,
-    SCAN_CACHE_JSON,
-    OVERFRAME_ENABLED,
-    OVERFRAME_MAX_ITEMS_PER_RUN,
-    TRADABLE_ONLY,
-    MAX_ITEMS_OUTPUT,
-    TOP_N_BY,
-    USE_ALL_MARKET_ITEMS,
-    ALL_MARKET_ITEMS_LIMIT,
-)
-from sources import market, items_db
-from demand import compute_demand_scores
+import config
 from build_excel import build_workbook
+from demand import METRICS, compute_demand_scores, ranking, weights
+from sources import items_db, market
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-)
-log = logging.getLogger("main")
+log = logging.getLogger(__name__)
 
 
-def build_url_name_to_item_name_map() -> tuple[dict[str, str], list[dict[str, str]]]:
-    log.info("Pobieram pełną listę itemów z warframe.market...")
-    all_items = market.get_all_items()
-    if not all_items:
-        log.error(
-            "Nie udało się pobrać listy itemów z warframe.market. "
-            "Sprawdź połączenie sieciowe / czy api.warframe.market nie zmienił kontraktu."
-        )
-        sys.exit(1)
-    return ({i["slug"]: i["item_name"] for i in all_items}, all_items)
-
-
-def save_scan_cache(rows: list[dict], cache_path: Path) -> None:
+def save_scan_cache(rows, cache_path, info):
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "created": dt.datetime.now().isoformat(),
+        "version": 3,
+        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "info": info,
         "rows": rows,
     }
-    with cache_path.open("w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2, ensure_ascii=False)
+    with NamedTemporaryFile("w", dir=cache_path.parent, encoding="utf-8", delete=False) as f:
+        json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+    Path(f.name).replace(cache_path)
 
 
-def load_scan_cache(cache_path: Path) -> dict[str, Any] | None:
-    if not cache_path.exists():
-        return None
+def load_scan_cache(cache_path):
     try:
-        with cache_path.open("r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        log.exception("Nie udało się wczytać cache skanu z %s", cache_path)
+        data = json.loads(cache_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("version") == 3 and data.get("rows"):
+            return data
+    except (OSError, ValueError):
         return None
 
 
-def estimate_platinum_per_minute_from_market(market_summary: dict[str, Any]) -> float | None:
-    price = market_summary.get("avg_sell_price_top5") or market_summary.get("lowest_sell_price")
-    if price is None or price <= 0:
-        return None
-    vol_90d = market_summary.get("volume_90d_avg") or 0
-    vol_48h = market_summary.get("volume_48h") or 0
-    daily_volume = vol_90d if vol_90d > 0 else (vol_48h / 48 if vol_48h > 0 else 0)
-    if daily_volume <= 0:
-        return None
-    return round(price * daily_volume / 1440, 2)
-
-
-def process_item(url_name: str, item_name: str, overframe_budget: list[int], use_statistics: bool = True, tradable_only: bool = True) -> dict | None:
-    log.info("Przetwarzam: %s (%s)", item_name, url_name)
-
-    market_summary = market.summarize_item(url_name, use_statistics=use_statistics)
-    if tradable_only and market_summary.get("tradable") is False:
-        log.info("Pominięto niehandlowalny item: %s (%s)", item_name, url_name)
-        return None
-
-    category = items_db.get_category(item_name)
-    crafting_uses = items_db.get_crafting_uses(item_name)
-    acquisition_note = items_db.get_acquisition_note(item_name)
-
-    overframe_usage_text = "N/A (Overframe wyłączony w config.py)"
-    if OVERFRAME_ENABLED and overframe_budget[0] > 0:
-        from sources import overframe  # import lokalny - moduł eksperymentalny
-
-        signal = overframe.get_build_usage_signal(item_name)
-        overframe_budget[0] -= 1
-        if signal["raw_found"]:
-            overframe_usage_text = f"{signal['build_count']} buildów, {signal['total_votes']} głosów"
-        else:
-            overframe_usage_text = "Nie udało się sparsować (patrz sources/overframe.py)"
-
-    crafting_uses_text = ", ".join(crafting_uses[:8]) if crafting_uses else "brak (surowiec końcowy / nie jest komponentem)"
-    if len(crafting_uses) > 8:
-        crafting_uses_text += f" (+{len(crafting_uses) - 8} więcej)"
-
-    avg_sell_price = market_summary.get("avg_sell_price_top5") or market_summary.get("lowest_sell_price") or 0
-    estimated_grind_yield = items_db.estimate_platinum_per_minute(item_name, avg_sell_price)
-
-    volume_48h = market_summary.get("volume_48h", 0)
-    volume_90d_avg = market_summary.get("volume_90d_avg", 0)
-    if volume_48h > 0 and volume_90d_avg > 0:
-        sales_count = int(round(((volume_48h / 2) + volume_90d_avg) / 2))
-    else:
-        sales_count = int(round(volume_90d_avg or (volume_48h / 2)))
-
-    return {
-        "slug": url_name,
-        "item_name": item_name,
-        "category": category or "?",
-        "tradable": market_summary.get("tradable"),
-        "lowest_sell_price": market_summary.get("lowest_sell_price"),
-        "avg_sell_price_top5": market_summary.get("avg_sell_price_top5"),
-        "buy_orders_count": market_summary.get("buy_orders_count", 0),
-        "sell_orders_count": market_summary.get("sell_orders_count", 0),
-        "volume_48h": volume_48h,
-        "volume_90d_avg": volume_90d_avg,
-        "sales_count": sales_count,
-        "avg_sell_price": avg_sell_price,
-        "crafting_uses_count": len(crafting_uses),
-        "estimated_grind_yield": estimated_grind_yield,
-        "crafting_uses_text": crafting_uses_text,
-        "overframe_usage_text": overframe_usage_text,
-        "acquisition_note": acquisition_note,
-    }
-
-
-def resolve_item_name(
-    url_name: str,
-    url_to_name: dict[str, str],
-    all_items: list[dict[str, str]],
-) -> str | None:
-    item_name = url_to_name.get(url_name)
-    if item_name:
-        return item_name
-    return market.find_matching_item_name(url_name, all_items)
-
-
-def estimate_run_time(
-    item_count: int,
-    use_statistics: bool = True,
-    rate_limit: int = 3,
-    overhead_requests: int = 1,
-) -> dict[str, float]:
-    requests_per_item = 3 if use_statistics else 2
-    total_requests = item_count * requests_per_item + overhead_requests
-    seconds = total_requests / rate_limit
-    return {
-        "item_count": item_count,
-        "requests_per_item": requests_per_item,
-        "total_requests": total_requests,
-        "rate_limit": rate_limit,
-        "seconds": seconds,
-        "minutes": round(seconds / 60, 1),
-    }
-
-
-def process_slug_batch(
-    slugs: list[str],
-    top_n_by: str = "market_demand_index",
-    max_output: int = 200,
-    tradable_only: bool = True,
-    use_statistics: bool = True,
-    overframe_budget: int = 0,
-    progress_callback: Callable[[int, int], None] | None = None,
-) -> list[dict]:
-    url_to_name, all_items = build_url_name_to_item_name_map()
-    rows: list[dict] = []
-    budget = [overframe_budget]
-    total_items = len(slugs)
-
-    for idx, url_name in enumerate(slugs, start=1):
-        if progress_callback:
-            progress_callback(idx - 1, total_items)
-
-        item_name = resolve_item_name(url_name, url_to_name, all_items)
-        if not item_name:
-            log.warning("Nie znaleziono '%s' na warframe.market - pomijam", url_name)
-            continue
+def enrich(rows, budget):
+    """WFCD jest opcjonalne. Niedostępność dodatków nie usuwa cen i wolumenu."""
+    for row in rows:
+        name = row["item_name"]
         try:
-            item_data = process_item(
-                url_name,
-                item_name,
-                budget,
-                use_statistics=use_statistics,
-                tradable_only=tradable_only,
-            )
-            if item_data:
-                rows.append(item_data)
+            row["category"] = items_db.get_category(name) or row["category"]
+            uses = items_db.get_crafting_uses(name)
+            row["crafting_uses_text"] = ", ".join(uses[:8])
+            row["acquisition_note"] = items_db.get_acquisition_note(name)
+            if row["variant"] in ("", "R0"):
+                row["estimated_grind_yield"] = items_db.estimate_platinum_per_minute(
+                    name, row["avg_sell_price_top5"]
+                )
+            if config.OVERFRAME_ENABLED and budget > 0:
+                from sources import overframe
+
+                budget -= 1
+                signal = overframe.get_build_usage_signal(name)
+                if signal["raw_found"]:
+                    row["overframe_usage_text"] = (
+                        f"{signal['build_count']} buildów, {signal['total_votes']} głosów"
+                    )
         except Exception:
-            log.exception("Błąd przy przetwarzaniu %s - pomijam", url_name)
-
-    if progress_callback:
-        progress_callback(total_items, total_items)
-
-    rows = compute_demand_scores(rows)
-    if top_n_by in {"estimated_grind_yield", "market_demand_index", "buy_orders_count", "sell_orders_count"}:
-        metric = top_n_by
-    else:
-        metric = "market_demand_index"
-    rows.sort(key=lambda row: row.get(metric) or 0, reverse=True)
-    if max_output and len(rows) > max_output:
-        rows = rows[:max_output]
-
-    for i, row in enumerate(rows, start=1):
-        row["rank"] = i
-
-    return rows
+            log.exception("Błąd dodatkowych danych dla %s", name)
+            return False
+    return True
 
 
-def main() -> None:
-    url_to_name, all_items = build_url_name_to_item_name_map()
-
+def scan(
+    slugs,
+    *,
+    mode="live",
+    use_statistics=True,
+    refresh=False,
+    tradable_only=True,
+    include_wfcd=True,
+    overframe_budget=0,
+    progress_callback=None,
+):
+    if mode not in ("live", "daily"):
+        raise ValueError("Nieznany tryb.")
+    catalog = {item["slug"]: item for item in market.get_all_items()}
+    slugs = list(dict.fromkeys(slugs))
+    snapshot = market.daily_orders() if mode == "daily" else None
+    history = mode == "live" and use_statistics
+    info = {
+        "mode": mode,
+        "history": history,
+        "selected": len(slugs),
+        "failed": 0,
+        "empty": 0,
+        "cached": 0,
+        "history_failed": 0,
+        "wfcd": include_wfcd,
+        "skipped": 0,
+    }
     rows = []
-    overframe_budget = [OVERFRAME_MAX_ITEMS_PER_RUN]
-    if USE_ALL_MARKET_ITEMS:
-        slugs = [item["slug"] for item in all_items]
-        if ALL_MARKET_ITEMS_LIMIT > 0:
-            slugs = slugs[:ALL_MARKET_ITEMS_LIMIT]
-        log.info("Przetwarzam %d itemów z całego warframe.market...", len(slugs))
-    else:
-        slugs = WATCHLIST
-
-    for url_name in slugs:
-        item_name = url_to_name.get(url_name)
-        if not item_name:
-            item_name = market.find_matching_item_name(url_name, all_items)
-            if item_name:
-                log.warning("Nie znaleziono slug '%s' bezpośrednio na warframe.market; używam dopasowanej nazwy: %s", url_name, item_name)
-            else:
-                log.warning("Nie znaleziono '%s' na warframe.market - pomijam", url_name)
-                continue
-
-        try:
-            item_data = process_item(url_name, item_name, overframe_budget)
-            if item_data:
-                rows.append(item_data)
-        except Exception:
-            log.exception("Błąd przy przetwarzaniu %s - pomijam", url_name)
+    consecutive_errors = 0
+    for i, slug in enumerate(slugs, 1):
+        item = catalog.get(slug)
+        if not item or (tradable_only and item.get("tradable") is False):
+            info["skipped"] += 1
+        else:
+            try:
+                if snapshot:
+                    variants = market.snapshot_rows(item, snapshot)
+                else:
+                    variants, cached, history_failed = market.live_rows(slug, history, refresh)
+                    info["cached"] += int(cached)
+                    info["history_failed"] += int(history_failed)
+                consecutive_errors = 0
+                if not variants:
+                    info["empty"] += 1
+                for variant in variants:
+                    rows.append(
+                        dict(
+                            variant,
+                            slug=slug,
+                            item_name=item["item_name"],
+                            category=", ".join(item["tags"][:3]),
+                            tradable=item.get("tradable"),
+                            estimated_grind_yield=None,
+                        )
+                    )
+            except market.MarketError as exc:
+                log.warning("%s: %s", slug, exc)
+                info["failed"] += 1
+                consecutive_errors += 1
+                if not snapshot and consecutive_errors >= 5:
+                    raise market.MarketError("Pięć kolejnych błędów API. Przerwano skan.") from exc
+        if progress_callback:
+            progress_callback(i, len(slugs))
 
     if not rows:
-        log.error("Brak jakichkolwiek danych do zapisania - sprawdź WATCHLIST i połączenie sieciowe.")
-        sys.exit(1)
+        raise market.MarketError("Brak wyników. Sprawdź wybór przedmiotów i dostępność źródła.")
+    info["wfcd_failed"] = False
+    if include_wfcd:
+        info["wfcd"] = enrich(rows, overframe_budget)
+        info["wfcd_failed"] = not info["wfcd"]
+    if history and not any(r["volume_48h"] is not None for r in rows):
+        history = info["history"] = False
+    info["weights"] = weights(history).copy()
+    return compute_demand_scores(rows, history), info
 
-    rows = compute_demand_scores(rows)
-    if MAX_ITEMS_OUTPUT and len(rows) > MAX_ITEMS_OUTPUT:
-        metric = TOP_N_BY if TOP_N_BY in {"estimated_grind_yield", "market_demand_index", "buy_orders_count", "sell_orders_count"} else "market_demand_index"
-        rows.sort(key=lambda row: row.get(metric) or 0, reverse=True)
-        rows = rows[:MAX_ITEMS_OUTPUT]
 
-    for i, row in enumerate(rows, start=1):
-        row["rank"] = i
+def process_slug_batch(slugs, top_n_by="market_demand_index", max_output=200, **options):
+    rows, _ = scan(slugs, **options)
+    return ranking(rows, top_n_by, max_output)
 
-    log.info("Zapisuję %d itemów do %s", len(rows), OUTPUT_XLSX)
-    metric_label = {
-        "market_demand_index": "Market Demand Index",
-        "estimated_grind_yield": "Estimated Grind Yield",
-        "buy_orders_count": "Buy Orders Count",
-        "sell_orders_count": "Sell Orders Count",
-    }.get(TOP_N_BY, "Market Demand Index")
-    build_workbook(rows, OUTPUT_XLSX, report_name=f"Demand Tracker - {metric_label}")
-    save_scan_cache(rows, SCAN_CACHE_JSON)
-    log.info("Zapisano cache skanu do %s", SCAN_CACHE_JSON)
-    log.info("Gotowe: %s", OUTPUT_XLSX)
-    log.info("WAŻNE: otwórz plik w Excelu / LibreOffice i pozwól przeliczyć formuły (Ctrl+Shift+F9),")
-    log.info("openpyxl nie liczy formuł - kolumna Market Demand Index pokaże wartość dopiero po przeliczeniu.")
+
+def export(rows, info, metric, limit, save=True):
+    selected = ranking(rows, metric, limit)
+    build_workbook(selected, config.OUTPUT_XLSX, METRICS[metric])
+    if save:
+        save_scan_cache(rows, config.SCAN_CACHE_JSON, info)
+    return selected
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Warframe Demand Tracker")
+    parser.add_argument(
+        "--live", action="store_true", help="Aktualne oferty i historia zamiast dziennego TOP 5"
+    )
+    parser.add_argument("--watchlist", action="store_true")
+    parser.add_argument("--no-history", action="store_true")
+    parser.add_argument(
+        "--wfcd", action="store_true", help="Dodaj informacje o zdobywaniu przedmiotów"
+    )
+    parser.add_argument("--sort", choices=METRICS, default=config.TOP_N_BY)
+    parser.add_argument("--limit", type=int, default=config.MAX_ITEMS_OUTPUT)
+    args = parser.parse_args()
+    if args.limit < 0:
+        parser.error("Limit nie może być ujemny.")
+    slugs = config.WATCHLIST
+    if config.USE_ALL_MARKET_ITEMS and not args.watchlist:
+        slugs = [i["slug"] for i in market.get_all_items()][: config.ALL_MARKET_ITEMS_LIMIT or None]
+    mode = "live" if args.live else "daily"
+    print(f"Tryb {mode}, wybrano {len(slugs)} przedmiotów.", flush=True)
+    rows, info = scan(
+        slugs,
+        mode=mode,
+        use_statistics=not args.no_history,
+        tradable_only=config.TRADABLE_ONLY,
+        overframe_budget=config.OVERFRAME_MAX_ITEMS_PER_RUN,
+        include_wfcd=args.wfcd or args.sort == "estimated_grind_yield" or config.OVERFRAME_ENABLED,
+        progress_callback=lambda n, total: (
+            print(f"{n}/{total}", flush=True) if args.live and n % 25 == 0 else None
+        ),
+    )
+    selected = export(rows, info, args.sort, args.limit)
+    print(info)
+    print(f"{len(selected)} wierszy z {len(rows)} wariantów. Wynik w {config.OUTPUT_XLSX}")
 
 
 if __name__ == "__main__":
-    main()
+    logging.basicConfig(level=logging.INFO)
+    try:
+        main()
+    except (ValueError, market.MarketError, OSError) as exc:
+        raise SystemExit(str(exc))

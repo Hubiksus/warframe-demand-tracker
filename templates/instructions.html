@@ -1,63 +1,17 @@
 <!doctype html>
-<html lang="pl">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Instrukcja - Warframe Demand Tracker</title>
-  <style>
-    body { font-family: Arial, sans-serif; margin: 20px; }
-    h1, h2 { margin-bottom: 8px; }
-    p { margin: 12px 0; }
-    ul { margin-left: 18px; }
-    .panel { border: 1px solid #ccc; border-radius: 8px; padding: 16px; margin-bottom: 20px; }
-    a { color: #0074d9; }
-  </style>
-</head>
-<body>
-  <h1>Instrukcja obsługi</h1>
-  <p><a href="/">Powrót do strony głównej</a></p>
-
-  <div class="panel">
-    <h2>Jak działa strona</h2>
-    <ul>
-      <li>Wybierz itemy z listy lub użyj filtra, aby odszukać nazwę / slug.</li>
-      <li>Możesz dodać pełną <strong>WATCHLIST</strong> jednym kliknięciem.</li>
-      <li>Presety zaznaczają wcześniej dobrane grupy itemów.</li>
-      <li>Opcja <strong>Preset</strong> w sekcji ustawień wybiera metrykę sortowania wyników.</li>
-    </ul>
-  </div>
-
-  <div class="panel">
-    <h2>Ustawienia</h2>
-    <ul>
-      <li><strong>Maksymalna liczba wyników</strong> - ogranicza liczbę wierszy w wygenerowanym Excelu.</li>
-      <li><strong>Szacowany limit żądań</strong> - pomaga obliczyć ETA na podstawie limitu łącza.</li>
-      <li><strong>Używaj statystyk wolumenu</strong> - włącza dodatkowe statystyki z warframe.market.</li>
-      <li><strong>Tylko tradowalne</strong> - pomija przedmioty, które nie są tradowalne.</li>
-      <li><strong>Top Market Demand Index</strong> - sortuje wyniki po nowym wskaźniku popytu rynkowego.</li>
-      <li><strong>Top Grind Yield (plat/min)</strong> - sortuje wyniki po estymowanym zysku z grindowania.</li>
-      <li><strong>Top Buy Orders</strong> - sortuje wyniki po liczbie aktywnych zleceń kupna.</li>
-      <li><strong>Top Sell Orders</strong> - sortuje wyniki po liczbie aktywnych zleceń sprzedaży.</li>
-    </ul>
-  </div>
-
-  <div class="panel">
-    <h2>Generowanie pliku</h2>
-    <ul>
-      <li>Kliknij <strong>Uruchom analizę</strong>, aby rozpocząć skan.</li>
-      <li>Proces jest uruchamiany w tle, a pasek postępu aktualizuje się automatycznie.</li>
-      <li>Po zakończeniu kliknij link pobierania, aby pobrać plik Excel.</li>
-      <li>Jeśli chcesz ponownie użyć danych ostatniego pełnego skanu, kliknij <strong>Zbuduj Excel z cache</strong>.</li>
-    </ul>
-  </div>
-
-  <div class="panel">
-    <h2>Plik Excel</h2>
-    <ul>
-      <li>Arkusz nosi teraz nazwę raportu z wybraną metryką.</li>
-      <li>Wartości w skoroszycie są pobierane z warframe.market, WFCD oraz opcjonalnie z overframe.</li>
-      <li>Market Demand Index oblicza się w Excelu przy pomocy formuł.</li>
-    </ul>
-  </div>
-</body>
+<html lang="pl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Instrukcja • Warframe Demand Tracker</title>
+<style>body{background:#0b141e;color:#edf5fc;font:16px/1.65 system-ui;max-width:760px;margin:40px auto;padding:0 20px}a,h2{color:#61e0c8}</style>
+<a href="/">← Wróć do trackera</a>
+<h1>Jak czytać wyniki?</h1>
+<h2>1. Porównaj rynek</h2>
+<p>Wybierz „Dzienny przegląd TOP 5” i uruchom analizę. <a href="https://git.yumeo.dev/Yumeo/wfmarket-prices">Zestawienie Yumeo</a> obejmuje do pięciu ofert kupna i pięciu sprzedaży z warframe.market dla każdego przedmiotu. Po rozdzieleniu wariantów próba może być mniejsza. Czas przy tabeli to początek zbierania danych.</p>
+<h2>2. Sprawdź bieżące ceny</h2>
+<p>Kliknij „Sprawdź TOP 10 na bieżąco” lub wybierz tryb bieżący i własną grupę. Otwórz listę wybranych przedmiotów, aby filtrować i zaznaczać kolejne. Skan PC liczy tylko widoczne oferty użytkowników online i w grze. Wynik może pochodzić z ostatnich 120 sekund. Zaznacz „Pomiń pamięć ofert”, aby wymusić odświeżenie.</p>
+<p>Kupno i sprzedaż to liczba zleceń. Sztuki kupna to suma ilości z tych zleceń. Ceny dotyczą jednej sztuki. Śr. 5 to średnia z maksymalnie pięciu najtańszych ofert sprzedaży w próbie. R oznacza rangę, C i A liczbę gwiazdek cyan i amber.</p>
+<h2>3. Oceń popyt</h2>
+<p>W trybie z historią indeks uwzględnia wolumen zamkniętych zleceń z 48 godzin oraz liczbę ofert kupna. Zamknięcia zgłoszone w serwisie nie potwierdzają wszystkich transakcji w grze. W pozostałych trybach liczą się liczba ofert kupna i ich aktywność. Aktywność sumuje wagi zleceń. Każda waga spada od 1 o połowę co dobę od aktualizacji. Wielkość pojedynczej oferty nie podbija indeksu. Każdy sygnał jest przeliczany logarytmicznie względem maksimum w skanie. Porównuj wyniki w obrębie jednej analizy.</p>
+<p>Brak danych oznacza kreskę. Jeżeli w całym skanie brakuje wolumenu, program podaje indeks ofert. W Excelu średnia z 90 dni obejmuje tylko dni z wpisami. Opcjonalny szacunek plat/min zależy od założonego czasu misji i szansy zdobycia według WFCD.</p>
+<h2>4. Zapisz wyniki</h2>
+<p>Limit działa po sortowaniu. Podgląd obejmuje do 50 wierszy. „Przelicz zapisany skan” stosuje wybrane sortowanie i limit do całego poprzedniego skanu, bez pobierania danych. Kolejna analiza zastępuje zapis, więc wcześniej pobierz potrzebny raport.</p>
 </html>

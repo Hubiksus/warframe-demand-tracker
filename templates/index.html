@@ -1,355 +1,198 @@
 <!doctype html>
 <html lang="pl">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Warframe Tracker UI</title>
-  <style>
-    body { font-family: Arial, sans-serif; margin: 20px; }
-    h1 { margin-bottom: 8px; }
-    .panel { border: 1px solid #ccc; border-radius: 8px; padding: 16px; margin-bottom: 20px; }
-    label { display: block; margin: 8px 0 4px; font-weight: bold; }
-    select, input, button { width: 100%; padding: 8px; margin-bottom: 10px; }
-    .row { display: flex; gap: 12px; flex-wrap: wrap; }
-    .row > div { flex: 1 1 220px; }
-    table { width: 100%; border-collapse: collapse; margin-top: 12px; }
-    th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
-    th { background: #f4f4f4; }
-    .status { margin-top: 12px; }
-  </style>
-</head>
-<body>
-  <h1>Warframe Demand Tracker</h1>
-  <div style="margin-bottom: 12px;">
-    <a href="/instructions">Instrukcja obsługi</a>
-  </div>
-
-  <div class="panel">
-    <h2>Wybierz co śledzić</h2>
-    <label for="item-filter">Filtruj itemy</label>
-    <input id="item-filter" type="text" placeholder="Wyszukaj po nazwie lub slug" />
-    <label for="item-select">Przedmioty z rynku</label>
-    <select id="item-select" multiple size="18"></select>
-    <div class="row">
-      <div><button id="add-watchlist">Dodaj WATCHLIST do wyboru</button></div>
-      <div style="align-self: center; font-size: 0.95rem; color: #333;">Wybrane: <span id="selected-count">0</span></div>
-    </div>
-    <div id="presets" style="margin-top: 16px;"></div>
-  </div>
-
-  <div class="panel">
-    <h2>Ustawienia</h2>
-    <div class="row">
-      <div>
-        <label for="preset">Sortuj wg</label>
-        <select id="preset">
-          <option value="market_demand_index">Top Market Demand Index</option>
-          <option value="estimated_grind_yield">Top Grind Yield (plat/min)</option>
-          <option value="buy_orders_count">Top Buy Orders</option>
-          <option value="sell_orders_count">Top Sell Orders</option>
-        </select>
-      </div>
-      <div>
-        <label for="max-output">Maksymalna liczba wyników</label>
-        <input id="max-output" type="number" min="1" value="200" />
-      </div>
-      <div>
-        <label for="rate-limit">Szacowany limit żądań (req/s)</label>
-        <input id="rate-limit" type="number" min="1" value="3" />
-      </div>
-      <div>
-        <label for="use-statistics">Używaj statystyk wolumenu</label>
-        <input id="use-statistics" type="checkbox" checked />
-      </div>
-      <div>
-        <label for="tradable-only">Tylko tradowalne</label>
-        <input id="tradable-only" type="checkbox" checked />
-      </div>
-    </div>
-    <button id="estimate">Oblicz ETA</button>
-    <button id="run">Uruchom analizę</button>
-    <button id="build-cache" type="button">Zbuduj Excel z cache</button>
-    <div class="status" id="status"></div>
-    <div class="status" id="cache-info"></div>
-  </div>
-
-  <div class="panel">
-    <h2>Podgląd wyników</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>Rank</th>
-          <th>Item</th>
-          <th>Price</th>
-          <th>Avg Top5</th>
-          <th>Buy</th>
-          <th>Vol 48h</th>
-          <th>Estimated Grind Yield (plat/min)</th>
-        </tr>
-      </thead>
-      <tbody id="results"></tbody>
-    </table>
-    <div id="download"></div>
-  </div>
-
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Warframe Demand Tracker</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:28px 4%;max-width:1500px;background:#0b141e;color:#edf5fc;font:15px/1.5 system-ui,sans-serif}
+header,.row,.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between;margin-bottom:24px}
+h1,h2,p{margin:0}h1{font-size:clamp(22px,3vw,32px);letter-spacing:-.04em}h2{font-size:19px}
+a{color:#61e0c8}small,.muted,label{color:#adc0d3}small{font-size:13px}section{border:1px solid #293d51;background:#101e2c;padding:20px;border-radius:12px;margin:16px 0}
+input,select,button,.link{font:inherit;background:#182c3f;color:inherit;border:1px solid #3a526a;border-radius:7px;padding:9px 13px;max-width:100%}
+input[type=checkbox]{accent-color:#58dec6}button,.link{cursor:pointer;font-weight:600;text-decoration:none}
+button:hover,.link:hover{border-color:#5cdac6}button:disabled{opacity:.45;cursor:default}
+.primary,.link{background:#59ddc2;color:#072728;border-color:#59ddc2}
+.row>label{flex:1 1 190px;font-size:13px}.row select,.row input{display:block;width:100%;margin-top:5px;color:#eef6ff;font-size:15px}
+.actions{margin-top:14px}.actions label{cursor:pointer}details{margin-top:14px}summary{cursor:pointer}
+#matches{max-height:215px;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:4px;padding-top:10px}
+#matches label{padding:4px;cursor:pointer}#matches label:has(:checked){color:#6be0c9}
+#filter{width:100%;margin-top:12px}#status{margin-top:15px;color:#72e6d1}#status.error{color:#ffac98}
+progress{width:100%;accent-color:#5ee1c6}#cacheInfo,#coverage{margin-top:9px}.scroll{overflow:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;white-space:nowrap;margin-top:12px}
+td,th{text-align:right;border-bottom:1px solid #26394b;padding:10px 9px}th{color:#a7bbce;font-size:13px}
+td:nth-child(2),th:nth-child(2){text-align:left}td:nth-child(3){color:#6be0c9;font-weight:700}
+td a{text-decoration:none;color:#f1f7ff}td a:hover{text-decoration:underline}tr:hover{background:#172a3a}
+[hidden]{display:none!important}@media(max-width:600px){section{padding:12px}.actions>*{flex:auto}}
+</style>
+<header><h1>Warframe Demand Tracker</h1><a href="/instructions">Jak czytać wyniki?</a></header>
+<section>
+<div class="row">
+<label>Źródło<select id="mode"><option value="daily">Dzienny przegląd TOP 5</option><option value="live">Bieżące oferty PC</option></select></label>
+<label>Grupa<select id="group">
+<option value="all">Cały rynek</option><option value="watch">Moja WATCHLIST</option>
+<option value="sets">Zestawy Prime</option><option value="parts">Części Prime</option>
+<option value="primed">Mody Primed</option><option value="arcane">Arkana</option><option value="gem">Klejnoty</option>
+<option value="custom">Własny wybór</option></select></label>
+<label>Sortowanie<select id="sort">{% for key, name in metrics.items() %}<option value="{{ key }}">{{ name }}</option>{% endfor %}</select></label>
+<label>Limit w Excelu (0 = wszystkie)<input id="limit" type="number" value="200" min="0"></label>
+</div>
+<details id="selection"><summary id="count">Pobieram katalog rynku…</summary>
+<div class="actions"><button id="clear">Wyczyść wybór</button><button id="add">Dodaj pasujące</button></div>
+<input type="search" id="filter" placeholder="Szukaj po nazwie lub identyfikatorze" aria-label="Filtr przedmiotów">
+<div id="matches"></div><small id="found"></small></details>
+<div class="actions">
+<label id="historyLabel"><input type="checkbox" id="history" checked> Historia 48 h i 90 dni</label>
+<label id="refreshLabel"><input type="checkbox" id="refresh"> Pomiń pamięć ofert (120 s)</label>
+<label><input type="checkbox" id="wfcd"> Dodaj dane WFCD o zdobywaniu</label>
+</div>
+<p id="source" class="muted"></p>
+<div class="actions"><button id="run" class="primary" disabled>Uruchom analizę</button>
+<button id="cancel" hidden>Przerwij skan</button><button id="cache" disabled>Przelicz zapisany skan</button></div>
+<div id="cacheInfo" class="muted"></div>
+<div id="status" role="status"></div><progress id="progress" hidden></progress>
+</section>
+<section id="report" hidden>
+<div class="row"><h2 id="title"></h2><a class="link" href="/download/output.xlsx">Pobierz Excel</a>
+<button id="verify">Sprawdź TOP 10 na bieżąco</button></div>
+<p id="coverage" class="muted"></p><p id="method"></p>
+<div class="scroll"><table><thead><tr>
+<th>#</th><th>Przedmiot i wariant</th><th>Indeks</th><th>Kupno</th><th>Szt. kupna</th><th>Sprzedaż</th>
+<th>Maks. kupna</th><th>Min. sprzedaży</th><th>Śr. 5</th><th>Wol. 48 h</th><th>Plat/min*</th>
+</tr></thead><tbody id="results"></tbody></table></div>
+<small>Ceny w platynie za sztukę. Kreska oznacza brak danych. * Szacunek WFCD. Kliknij nazwę, aby otworzyć rynek.</small>
+</section>
 <script>
-let watchlist = {{ watchlist | tojson | safe }};
-let presets = [];
-let cacheInfo = { exists: false, created: null, count: 0 };
-let allItems = [];
-const itemSelect = document.getElementById('item-select');
-const addWatchlistButton = document.getElementById('add-watchlist');
-const itemFilterEl = document.getElementById('item-filter');
-const selectedCountEl = document.getElementById('selected-count');
-const statusEl = document.getElementById('status');
-const cacheInfoEl = document.getElementById('cache-info');
-const resultsEl = document.getElementById('results');
-const downloadEl = document.getElementById('download');
-const presetEl = document.getElementById('preset');
-const rateLimitEl = document.getElementById('rate-limit');
-const maxOutputEl = document.getElementById('max-output');
-const useStatsEl = document.getElementById('use-statistics');
-const tradableOnlyEl = document.getElementById('tradable-only');
-let progressInterval;
-
-async function loadItems() {
-  const resp = await fetch('/api/items');
-  const data = await resp.json();
-  const items = data.items || [];
-  allItems = items;
-  watchlist = data.watchlist || watchlist;
-  presets = data.presets || presets;
-  cacheInfo = data.cache || cacheInfo;
-  populateItemList(items);
-  renderCacheInfo();
+const $ = id => document.getElementById(id);
+let items = [], watchlist = [], selected = new Set(), matches = [], topSlugs = [];
+let busy = false, hasCache = false;
+function status(message, error=false) {
+  $('status').className = error ? 'error' : '';
+  $('status').textContent = message;
 }
-
-function getSelectedSlugs() {
-  return new Set(Array.from(itemSelect.selectedOptions).map(option => option.value));
+function controls() {
+  const live = $('mode').value === 'live';
+  $('historyLabel').hidden = $('refreshLabel').hidden = !live;
+  $('run').disabled = busy || !selected.size;
+  $('cache').disabled = busy || !hasCache;
+  $('verify').disabled = busy;
+  $('cancel').hidden = !busy;
+  $('count').textContent = 'Wybrano ' + selected.size + ' z ' + items.length + ' przedmiotów • Zmień wybór';
+  const seconds = Math.ceil(selected.size * ($('history').checked ? 2 : 1) * .35);
+  $('source').textContent = live
+    ? 'Warframe.market • online i w grze. Pełne pobranie bez pamięci zajmie około ' + duration(seconds) + ' lub dłużej.'
+    : 'Yumeo / warframe.market • do 5 ofert każdej strony na przedmiot w chwili dziennego odczytu. Bez historii sprzedaży.';
+  $('sort').querySelector('[value=volume_48h]').disabled = !live || !$('history').checked;
+  if ($('sort').selectedOptions[0].disabled) $('sort').value = 'market_demand_index';
 }
-
-function populateItemList(items, preserveSelection = true) {
-  const selectedSlugs = preserveSelection ? getSelectedSlugs() : new Set();
-  itemSelect.innerHTML = '';
-  items.forEach(item => {
-    const opt = document.createElement('option');
-    opt.value = item.slug;
-    opt.text = item.item_name + ' (' + item.slug + ')';
-    if (selectedSlugs.has(item.slug)) {
-      opt.selected = true;
-    }
-    itemSelect.appendChild(opt);
-  });
-  updateSelectedCount();
-}
-
-function updateSelectedCount() {
-  selectedCountEl.textContent = itemSelect.selectedOptions.length;
-}
-
-addWatchlistButton.addEventListener('click', () => {
-  itemFilterEl.value = '';
-  populateItemList(allItems, false);
-  Array.from(itemSelect.options).forEach(option => {
-    if (watchlist.includes(option.value)) {
-      option.selected = true;
-    }
-  });
-  updateSelectedCount();
-});
-
-itemFilterEl.addEventListener('input', () => {
-  const filter = itemFilterEl.value.trim().toLowerCase();
-  if (!filter) {
-    populateItemList(allItems);
-    return;
-  }
-  const filtered = allItems.filter(item =>
-    item.item_name.toLowerCase().includes(filter) || item.slug.toLowerCase().includes(filter)
-  );
-  populateItemList(filtered);
-});
-
-function renderPresetButton(preset) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.textContent = preset.label;
-  button.style.marginRight = '8px';
-  button.style.marginBottom = '8px';
-  if (preset.cache_based && !cacheInfo.exists) {
-    button.disabled = true;
-    button.title = 'Wymagany wcześniejszy pełny skan cache.';
-  }
-  button.addEventListener('click', () => {
-    const selectedSlugs = preset.slugs.slice(0, Number(maxOutputEl.value) || preset.slugs.length);
-    Array.from(itemSelect.options).forEach(option => {
-      option.selected = selectedSlugs.includes(option.value);
-    });
-    updateSelectedCount();
-    statusEl.textContent = `Wybrano preset: ${preset.label}. Wybrano ${Math.min(selectedSlugs.length, itemSelect.options.length)} itemów.`;
-  });
-  return button;
-}
-
-function renderPresets() {
-  const presetsContainer = document.getElementById('presets');
-  presetsContainer.innerHTML = '<h3>Presety szybkiego wyboru</h3>';
-  presets.forEach(preset => {
-    const button = renderPresetButton(preset);
-    const description = document.createElement('div');
-    description.textContent = preset.description;
-    description.style.fontSize = '0.9rem';
-    description.style.marginBottom = '6px';
-    description.style.color = '#555';
-
-    const wrapper = document.createElement('div');
-    wrapper.style.marginBottom = '10px';
-    wrapper.appendChild(button);
-    wrapper.appendChild(description);
-    presetsContainer.appendChild(wrapper);
-  });
-}
-
-function renderCacheInfo() {
-  if (!cacheInfo.exists) {
-    cacheInfoEl.textContent = 'Brak cache. Przeskanuj rynek raz, aby korzystać z danych historycznych.';
-    return;
-  }
-  cacheInfoEl.textContent = `Cache z ostatniego skanu: ${cacheInfo.count} pozycji, wygenerowany ${cacheInfo.created}`;
-}
-
-async function estimate() {
-  const slugs = Array.from(itemSelect.selectedOptions).map(o => o.value);
-  if (!slugs.length) {
-    statusEl.textContent = 'Wybierz przynajmniej jeden item.';
-    return;
-  }
-  const resp = await fetch('/api/estimate', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({
-      slugs,
-      use_statistics: useStatsEl.checked,
-      rate_limit: Number(rateLimitEl.value),
-    }),
-  });
-  const data = await resp.json();
-  statusEl.textContent = `ETA: ${data.minutes} min (${data.seconds.toFixed(0)} s), ${data.requests_per_item} req/item, ${data.total_requests} req total.`;
-}
-
-async function runAnalysis() {
-  const slugs = Array.from(itemSelect.selectedOptions).map(o => o.value);
-  if (!slugs.length) {
-    statusEl.textContent = 'Wybierz przynajmniej jeden item.';
-    return;
-  }
-  statusEl.textContent = 'Uruchamiam analizę...';
-  downloadEl.innerHTML = '';
-  const payload = {
-    slugs,
-    top_n_by: presetEl.value,
-    max_output: Number(maxOutputEl.value),
-    tradable_only: tradableOnlyEl.checked,
-    use_statistics: useStatsEl.checked,
+function duration(s) {return Math.floor(s/60) + ' min ' + Math.round(s%60) + ' s'}
+function choose() {
+  const group = $('group').value;
+  const filters = {
+    all: () => true, watch: i => watchlist.includes(i.slug), sets: i => i.slug.endsWith('_prime_set'),
+    parts: i => i.tags.includes('prime') && !i.tags.includes('set'),
+    primed: i => i.slug.startsWith('primed_') && i.tags.includes('mod'),
+    arcane: i => i.tags.includes('arcane_enhancement'), gem: i => i.tags.includes('gem'),
+    custom: () => false
   };
-  const resp = await fetch('/api/run', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(payload),
-  });
-  const data = await resp.json();
-  if (resp.ok) {
-    statusEl.textContent = 'Skanowanie uruchomione. Sprawdzaj pasek postępu niżej.';
-    resultsEl.innerHTML = '';
-  } else {
-    statusEl.textContent = data.error || 'Błąd podczas analizy.';
-  }
+  selected = new Set(items.filter(filters[group]).map(i => i.slug));
+  $('selection').open = group === 'custom';
+  $('filter').value = '';
+  filter(); controls();
 }
-
-function renderPreview(rows) {
-  resultsEl.innerHTML = '';
-  if (!rows || !rows.length) {
-    return;
+function filter() {
+  const q = $('filter').value.trim().toLowerCase();
+  matches = items.filter(i => i.item_name.toLowerCase().includes(q) || i.slug.includes(q));
+  $('matches').replaceChildren();
+  for (const i of matches.slice(0,120)) {
+    const label = document.createElement('label'), box = document.createElement('input');
+    box.type = 'checkbox'; box.checked = selected.has(i.slug);
+    box.onchange = () => {
+      if (box.checked) selected.add(i.slug); else selected.delete(i.slug);
+      $('group').value = 'custom'; controls();
+    };
+    label.append(box, ' '+i.item_name); $('matches').append(label);
   }
-  rows.forEach(row => {
-    const tr = document.createElement('tr');
-    tr.innerHTML = `
-      <td>${row.rank}</td>
-      <td>${row.item_name}</td>
-      <td>${row.lowest_sell_price ?? ''}</td>
-      <td>${row.avg_sell_price_top5 ?? ''}</td>
-      <td>${row.buy_orders_count}</td>
-      <td>${row.volume_48h}</td>
-      <td>${row.estimated_grind_yield ?? '-'}</td>
-    `;
-    resultsEl.appendChild(tr);
-  });
+  $('found').textContent = 'Znaleziono ' + matches.length + '. Lista pokazuje do 120 dopasowań. Filtr zachowuje wybór.';
 }
-
-document.getElementById('estimate').addEventListener('click', estimate);
-document.getElementById('run').addEventListener('click', runAnalysis);
-document.getElementById('build-cache').addEventListener('click', async () => {
-  statusEl.textContent = 'Buduję Excel z cache...';
-  const resp = await fetch('/api/build-cache', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({
-      top_n_by: presetEl.value,
-      max_output: Number(maxOutputEl.value),
-      tradable_only: tradableOnlyEl.checked,
-    }),
-  });
-  const data = await resp.json();
-  if (resp.ok) {
-    statusEl.textContent = `Gotowe: ${data.count} pozycji. Plik gotowy do pobrania.`;
-    downloadEl.innerHTML = `<a href='${data.download_url}'>Pobierz wygenerowany plik</a>`;
-  } else {
-    statusEl.textContent = data.error || 'Błąd przy odbudowie z cache.';
+async function api(url, payload) {
+  const r = await fetch('/api/'+url, payload ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)} : {});
+  const data = await r.json();
+  if (data.has_cache) hasCache=true;
+  if (!r.ok) throw Error(data.error || 'Błąd serwera');
+  return data;
+}
+function render(data) {
+  const info = data.info, daily = info.mode === 'daily';
+  $('report').hidden = false;
+  $('title').textContent = (daily ? 'Dzienny TOP 5' : 'Oferty PC') + ' • ' + $('sort').querySelector('[value="'+data.metric+'"]').textContent;
+  $('coverage').textContent = 'Dane z ' + new Date(data.started).toLocaleString('pl-PL') +
+    (data.ended !== data.started ? ' – ' + new Date(data.ended).toLocaleString('pl-PL') : '') +
+    ' • Wybrano ' + info.selected + ', bez obserwacji ' + info.empty + ', pominięto ' + info.skipped +
+    ', błędy ofert ' + info.failed + ', błędy historii ' + info.history_failed + ', z pamięci ofert ' + info.cached + '.';
+  const pct = key => Math.round(info.weights[key]*100/Object.values(info.weights).reduce((a,b)=>a+b));
+  $('method').textContent = info.history ? 'Indeks • '+pct('volume_48h')+'% wolumen 48 h, '+pct('buy_orders_count')+'% liczba ofert kupna. Brak wolumenu wyklucza ocenę.'
+    : 'Indeks ofert • '+pct('buy_orders_count')+'% liczba ofert kupna, '+pct('buy_activity')+'% aktywność kupujących (waga oferty spada o połowę co dobę od aktualizacji).' + (daily ? ' Liczniki dotyczą tylko próbki TOP 5.' : '');
+  if (info.wfcd_failed) $('method').textContent += ' Część danych WFCD jest niedostępna.';
+  $('results').replaceChildren();
+  topSlugs = Array.from(new Set(data.preview.map(r => r.slug))).slice(0,10);
+  $('verify').textContent = 'Sprawdź TOP ' + topSlugs.length + ' na bieżąco';
+  $('verify').hidden = !daily;
+  for (const r of data.preview) {
+    const tr = $('results').insertRow(), link = document.createElement('a');
+    link.href = 'https://warframe.market/items/' + encodeURIComponent(r.slug);
+    link.target = '_blank'; link.rel = 'noopener';
+    link.textContent = r.item_name + ' ' + r.variant;
+    tr.insertCell().textContent = r.rank; tr.insertCell().append(link);
+    for (const value of [r.market_demand_index,r.buy_orders_count,r.total_buy_quantity,r.sell_orders_count,
+                         r.highest_buy_price,r.lowest_sell_price,r.avg_sell_price_top5,r.volume_48h,r.estimated_grind_yield])
+      tr.insertCell().textContent = value == null ? '—' : value.toLocaleString('pl-PL');
   }
-});
-loadItems().then(() => {
-  renderPresets();
-  itemSelect.addEventListener('change', updateSelectedCount);
-  pollProgress();
-});
-
-function formatTime(seconds) {
-  if (!Number.isFinite(seconds) || seconds <= 0) {
-    return 'n/d';
+  hasCache = true;
+  $('cacheInfo').textContent = 'Zapisany skan • ' + data.available + ' wariantów. Zmiana sortowania i limitu nie wymaga pobierania danych.';
+  status((data.from_cache ? 'Z zapisu • ' : '') + data.seconds.toLocaleString('pl-PL') +
+    ' s • Wiersze w Excelu • ' + data.count + ', w podglądzie • ' + data.preview.length + '.');
+}
+async function poll() {
+  const data = await api('progress');
+  if (data.status === 'running') {
+    busy = true; controls();
+    $('progress').hidden = false;
+    $('progress').max = data.total || 1; $('progress').value = data.processed;
+    status(data.processed === data.total ? 'Przygotowuję raport…' : 'Skan ' + data.processed + '/' + data.total +
+      (data.eta_seconds ? ' • pozostało około ' + duration(data.eta_seconds) : ''));
+    setTimeout(() => poll().catch(fail), 400); return;
   }
-  const mins = Math.floor(seconds / 60);
-  const secs = Math.round(seconds % 60);
-  return `${mins}m ${secs}s`;
+  if (data.status === 'cancelled') status('Przerwano skan. Zachowano poprzedni zapis.');
+  if (data.status === 'error') throw Error(data.error);
+  if (data.status === 'finished') render(data);
+  busy = false; $('progress').hidden = true; controls();
 }
-
-async function pollProgress() {
-  clearInterval(progressInterval);
-  progressInterval = setInterval(async () => {
-    const resp = await fetch('/api/progress');
-    if (!resp.ok) {
-      return;
-    }
-    const data = await resp.json();
-    if (data.status === 'running') {
-      statusEl.textContent = `${data.message} ${data.percent}% (ETA: ${formatTime(data.eta_seconds)})`;
-    } else if (data.status === 'finished') {
-      statusEl.textContent = `${data.message} Pobierz: ${data.download_url}`;
-      if (data.download_url) {
-        downloadEl.innerHTML = `<a href='${data.download_url}'>Pobierz wygenerowany plik</a>`;
-      }
-      if (data.preview && data.preview.length) {
-        renderPreview(data.preview);
-      } else {
-        resultsEl.innerHTML = '';
-      }
-      clearInterval(progressInterval);
-    } else if (data.status === 'error') {
-      statusEl.textContent = `Błąd: ${data.message}`;
-      resultsEl.innerHTML = '';
-      clearInterval(progressInterval);
-    }
-  }, 2000);
+function fail(e) {busy = false; $('progress').hidden = true; controls(); status(e.message,true)}
+async function start(cache=false) {
+  if (!$('limit').reportValidity()) return;
+  busy = true; controls(); $('report').hidden = true; status('Pobieram dane…');
+  await api(cache ? 'build-cache' : 'run', {slugs:[...selected],mode:$('mode').value,
+    refresh:$('refresh').checked,use_statistics:$('history').checked,wfcd:$('wfcd').checked,
+    top_n_by:$('sort').value,max_output:Number($('limit').value)});
+  await poll();
 }
+$('mode').onchange = $('history').onchange = controls;
+$('group').onchange = choose; $('filter').oninput = filter;
+$('clear').onclick = () => {selected.clear(); $('group').value='custom'; filter(); controls()};
+$('add').onclick = () => {matches.forEach(i => selected.add(i.slug)); $('group').value='custom'; filter(); controls()};
+$('cancel').onclick = () => api('cancel',{}).then(() => status('Kończę bieżące zapytanie…')).catch(fail);
+$('run').onclick = () => start().catch(fail);
+$('cache').onclick = () => start(true).catch(fail);
+$('verify').onclick = () => {
+  selected = new Set(topSlugs); $('group').value='custom'; $('mode').value='live';
+  $('history').checked = $('refresh').checked = true; $('sort').value='market_demand_index';
+  filter(); start().catch(fail);
+};
+api('items').then(data => {
+  items=data.items.sort((a,b) => a.item_name.localeCompare(b.item_name)); watchlist=data.watchlist;
+  hasCache=!!data.cache;
+  if (hasCache) $('cacheInfo').textContent = 'Zapisany skan • ' + data.cache.count + ' wariantów • ' + new Date(data.cache.created).toLocaleString('pl-PL');
+  choose(); return poll();
+}).catch(fail);
 </script>
-</body>
 </html>
