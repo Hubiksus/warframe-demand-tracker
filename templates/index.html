@@ -3,6 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Warframe Demand Tracker</title>
+<link rel="icon" href="data:,">
 <style>
 *{box-sizing:border-box}body{margin:auto;padding:28px 4%;max-width:1500px;background:#0b141e;color:#edf5fc;font:15px/1.5 system-ui,sans-serif}
 header,.row,.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between;margin-bottom:24px}
@@ -23,8 +24,49 @@ td,th{text-align:right;border-bottom:1px solid #26394b;padding:10px 9px}th{color
 td:nth-child(2),th:nth-child(2){text-align:left}td:nth-child(3){color:#6be0c9;font-weight:700}
 td a{text-decoration:none;color:#f1f7ff}td a:hover{text-decoration:underline}tr:hover{background:#172a3a}
 [hidden]{display:none!important}@media(max-width:600px){section{padding:12px}.actions>*{flex:auto}}
+
+nav{display:flex;gap:8px;flex-wrap:wrap}
+nav button[aria-pressed=true]{color:#6be0c9;border-color:#427f7f;background:#153734}
+.live-head{justify-content:space-between}.live-head h2{flex:1}
+#liveStatus{font-size:14px;color:#6be0c9;margin:6px 0}
+#liveProgress{height:9px;display:block;margin:10px 0 16px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:16px;margin-top:18px}
+.stats strong{display:block;font-variant-numeric:tabular-nums;font-size:21px}
+#liveWarning{color:#ffcb83;margin-top:8px}
+#liveRows td:last-child{color:#adc0d3}#liveRows td.old:last-child{color:#ffcb83}
+#liveTable{max-height:62vh} #liveTable th{position:sticky;top:0;background:#16293b}
+#liveEmpty{padding:28px 0;text-align:center}
 </style>
 <header><h1>Warframe Demand Tracker</h1><a href="/instructions">Jak czytać wyniki?</a></header>
+<nav aria-label="Widok">
+<button id="tabLive" aria-pressed="true" aria-controls="automatic">Rynek na żywo</button>
+<button id="tabManual" aria-pressed="false" aria-controls="manual">Analiza ręczna</button>
+</nav>
+<main id="automatic">
+<section>
+<div class="row live-head"><h2>Ranking popytu · PC</h2>
+<button id="livePause" disabled>Wstrzymaj</button>
+<a class="link" id="liveDownload" href="/download/live.xlsx" hidden>Pobierz Excel</a></div>
+<p id="liveStatus">Łączenie z rynkiem…</p>
+<div class="stats">
+<div><small>Sprawdzono w obiegu <span id="cycle">1</span></small><strong id="cycleCount">—</strong></div>
+<div><small>Przedmioty z odczytem</small><strong id="covered">—</strong></div>
+<div><small>Warianty w rankingu</small><strong id="variants">—</strong></div>
+<div><small>Ostatni odczyt</small><strong id="lastRead">—</strong></div>
+</div>
+<progress id="liveProgress" aria-label="Postęp obiegu" max="1" value="0"></progress>
+<p class="muted" id="liveInfo">Pierwsze wyniki pojawią się w trakcie skanowania.</p>
+<p id="liveWarning" role="status"></p>
+<div id="liveEmpty" class="muted">Oczekiwanie na oferty i historię z warframe.market…</div>
+<div id="liveTable" class="scroll" hidden>
+<table><thead><tr><th>#</th><th>Przedmiot i wariant</th><th>Indeks</th><th>Wol. 48 h</th>
+<th>Kupno</th><th>Sprzedaż</th><th>Maks. kupna</th><th>Min. sprzedaży</th><th>Odczyt</th>
+</tr></thead><tbody id="liveRows"></tbody></table>
+</div>
+<small>Podgląd TOP 50 · Excel zawiera cały bieżący ranking. Ceny za sztukę w platynie. Kreska oznacza brak danych.</small>
+</section>
+</main>
+<main id="manual" hidden>
 <section>
 <div class="row">
 <label>Źródło<select id="mode"><option value="daily">Dzienny przegląd TOP 5</option><option value="live">Bieżące oferty PC</option></select></label>
@@ -61,6 +103,7 @@ td a{text-decoration:none;color:#f1f7ff}td a:hover{text-decoration:underline}tr:
 </tr></thead><tbody id="results"></tbody></table></div>
 <small>Ceny w platynie za sztukę. Kreska oznacza brak danych. * Szacunek WFCD. Kliknij nazwę, aby otworzyć rynek.</small>
 </section>
+</main>
 <script>
 const $ = id => document.getElementById(id);
 let items = [], watchlist = [], selected = new Set(), matches = [], topSlugs = [];
@@ -188,11 +231,103 @@ $('verify').onclick = () => {
   $('history').checked = $('refresh').checked = true; $('sort').value='market_demand_index';
   filter(); start().catch(fail);
 };
+function initManual() {
 api('items').then(data => {
   items=data.items.sort((a,b) => a.item_name.localeCompare(b.item_name)); watchlist=data.watchlist;
   hasCache=!!data.cache;
   if (hasCache) $('cacheInfo').textContent = 'Zapisany skan • ' + data.cache.count + ' wariantów • ' + new Date(data.cache.created).toLocaleString('pl-PL');
   choose(); return poll();
 }).catch(fail);
+}
+
+let paused = false, manualLoaded = false, liveTimer, generation = 0;
+function switchView(manual) {
+  $('automatic').hidden = manual;
+  $('manual').hidden = !manual;
+  $('tabLive').setAttribute('aria-pressed',String(!manual));
+  $('tabManual').setAttribute('aria-pressed',String(manual));
+  if (manual && !manualLoaded) {
+    manualLoaded = true;
+    initManual();
+  }
+  refreshLive();
+}
+$('tabLive').onclick = () => switchView(false);
+$('tabManual').onclick = () => switchView(true);
+
+function clockLabel(t) {
+  return t ? new Date(t).toLocaleTimeString('pl-PL') : '—';
+}
+function renderLive(d) {
+  paused = d.paused;
+  $('livePause').disabled = false;
+  $('livePause').textContent = paused ? 'Wznów' : 'Wstrzymaj';
+  const labels = {
+    starting:'Wczytuję poprzednie odczyty…', running:'Skanowanie w tle',
+    manual:'Skan w tle czeka na zakończenie analizy ręcznej',
+    retry:'Przerwa po błędzie API · ponawiam za chwilę', stopped:'Skan zatrzymany',
+    paused:'Wznawiam skan…'
+  };
+  $('liveStatus').textContent = (paused ? 'Skan wstrzymany' : labels[d.status]) +
+    ' · widok odświeżany co {{ interval }} s';
+  $('cycle').textContent = d.cycle || 1;
+  $('cycleCount').textContent = d.processed+' / '+(d.total || '…');
+  $('liveProgress').max = d.total || 1;
+  $('liveProgress').value = d.processed;
+  $('covered').textContent = d.covered;
+  $('variants').textContent = d.count;
+  $('lastRead').textContent = clockLabel(d.last*1000);
+  const scope = !d.total || d.covered < d.total ? 'Wynik częściowy' : 'Pełny katalog';
+  const range = d.oldest ? ' · najstarszy odczyt '+clockLabel(d.oldest*1000) : '';
+  const model = d.history ? 'Wolumen 48 h i oferty kupna' : 'Liczba i aktywność ofert kupna';
+  $('liveInfo').textContent = scope+range+' · '+model+'.';
+  const warnings = [];
+  if (d.failed) warnings.push('Błędy odczytu w tym obiegu • '+ d.failed);
+  if (d.history_failed) warnings.push('Niedostępna historia • '+d.history_failed);
+  if (d.storage_error) warnings.push('Brak zapisu na dysku. Wyniki pozostaną tylko w pamięci.');
+  if (d.last && Date.now()/1000-d.last > 120) warnings.push('Od ponad 2 min nie było nowego odczytu.');
+  $('liveWarning').textContent = warnings.join(' · ');
+  $('liveDownload').hidden = $('liveTable').hidden = !d.count;
+  $('liveEmpty').hidden = !!d.count;
+  const body = document.createDocumentFragment();
+  for (const r of d.preview) {
+    const tr = document.createElement('tr');
+    const link = document.createElement('a');
+    link.href = 'https://warframe.market/items/' + encodeURIComponent(r.slug);
+    link.target='_blank'; link.rel='noopener';
+    link.textContent = r.item_name + ' ' + r.variant;
+    tr.insertCell().textContent = r.rank;
+    tr.insertCell().append(link);
+    for (const value of [r.market_demand_index,r.volume_48h,r.buy_orders_count,
+                         r.sell_orders_count,r.highest_buy_price,r.lowest_sell_price])
+      tr.insertCell().textContent = value == null ? '—' : value.toLocaleString('pl-PL');
+    const timeCell = tr.insertCell();
+    timeCell.textContent = clockLabel(r.observed_at);
+    timeCell.title = new Date(r.observed_at).toLocaleString('pl-PL');
+    if (Date.now()-Date.parse(r.observed_at) > 3600000) timeCell.className='old';
+    body.appendChild(tr);
+  }
+  $('liveRows').replaceChildren(body);
+}
+async function refreshLive() {
+  clearTimeout(liveTimer);
+  const id = ++generation;
+  try {
+    const d = await api('live');
+    if (id === generation) renderLive(d);
+  } catch (e) {
+    $('liveStatus').textContent = 'Brak połączenia z programem. Ponawiam…';
+    $('livePause').disabled = true;
+  } finally {
+    if (id === generation) liveTimer = setTimeout(refreshLive, {{ interval }} * 1000);
+  }
+}
+$('livePause').onclick = async () => {
+  $('livePause').disabled = true;
+  try { await api('live/pause',{paused:!paused}); }
+  finally { refreshLive(); }
+};
+document.addEventListener('visibilitychange',() => {if (!document.hidden) refreshLive()});
+refreshLive();
 </script>
 </html>

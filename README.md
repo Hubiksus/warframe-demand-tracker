@@ -15,7 +15,19 @@ python webapp.py
 
 Na Windows `build_exe.bat` tworzy `dist/wf_tracker.exe`. Aplikacja uruchamia lokalny serwer i otwiera przeglądarkę. Opcja `--no-browser` wyłącza automatyczne otwieranie. Umieść EXE w katalogu z prawem zapisu.
 
-## Od przeglądu do weryfikacji
+## Rynek na żywo
+
+Uruchom EXE, `start_here.bat` lub `python webapp.py`. Skan PC startuje automatycznie, działa również z zamkniętą kartą i po ostatnim przedmiocie zaczyna następny obieg. Pozostaw konsolę otwartą. Przeglądarkę możesz ponownie otworzyć pod adresem [127.0.0.1:8000](http://127.0.0.1:8000). Wszystkie karty korzystają z jednego skanera.
+
+- Tabela TOP 50 pobiera ranking co 4 sekundy. Każdy przedmiot ma własną godzinę odczytu. Pełny obieg przy 4005 pozycjach to około 47 minut lub dłużej. Skan działa stale i korzysta z łącza, dopóki go nie wstrzymasz lub nie zamkniesz programu.
+- Skaner odpytuje oferty i historię bez użycia 120-sekundowej pamięci. Przy pierwszym starcie najpierw sprawdza pozycje z WATCHLIST, następnie pozostałe przedmioty. W kolejnych obiegach zaczyna od najstarszych odczytów. Przy błędach zachowuje ostatni udany odczyt i ponawia próbę w następnym obiegu. Po trzech kolejnych błędach robi 30 sekund przerwy.
+- Wynik jest częściowy do momentu zebrania odczytów dla całego katalogu. Zmiana składu próby wpływa na indeks. Odczyt bez ofert i historii liczy się do postępu, ale nie dodaje wiersza. Godziny starsze niż 60 minut mają wyróżnienie. Po 2 godzinach dane przestają wchodzić do rankingu.
+- Po każdym przedmiocie program zapisuje zagregowane dane lokalnie w `cache/live.sqlite3`. Po restarcie odtwarza dotychczasowe wyniki i priorytetowo sprawdza brakujące pozycje. Numer obiegu dotyczy bieżącej sesji.
+- **Wstrzymaj** zatrzymuje pobieranie po bieżącej pozycji. **Wznów** kontynuuje skan. **Pobierz Excel** zapisuje wszystkie dostępne warianty z chwili pobierania. Eksport jest niezależny od plików analizy ręcznej.
+
+## Analiza ręczna
+
+Na czas ręcznej analizy skaner automatyczny wstrzymuje pobieranie. Po zakończeniu wraca do pracy, o ile nie został wstrzymany przyciskiem. Tryb CLI pozostaje jednorazowy.
 
 1. Wybierz **Dzienny przegląd TOP 5** i **Cały rynek**, następnie **Uruchom analizę**. Sprawdź datę nad tabelą. Liczby kupna i sprzedaży dotyczą próbki do pięciu ofert na stronę na przedmiot, przed rozdzieleniem wariantów. Zestawienie jest aktualizowane raz na dobę.
 2. Pobierz Excel, jeśli chcesz zachować ten raport. **Sprawdź TOP 10 na bieżąco** pobiera aktualne oferty i historię dla maksymalnie dziesięciu różnych przedmiotów z podglądu. Porównaj ich wolumen, liczbę kupujących i ceny. Możesz też wybrać **Bieżące oferty PC** i własny zestaw, korzystając z wyszukiwarki.

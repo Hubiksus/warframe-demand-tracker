@@ -35,3 +35,8 @@ USER_AGENT = "WarframeDemandTracker/2.0 (github.com/Hubiksus/warframe-demand-tra
 # Dwa różne modele. Wagi są normalizowane do sumy 1.
 MARKET_DEMAND_WEIGHTS = {"volume_48h": 0.70, "buy_orders_count": 0.30}
 ORDER_WEIGHTS = {"buy_orders_count": 0.70, "buy_activity": 0.30}
+
+# Automatyczny skan przy uruchomieniu aplikacji okienkowej.
+RADAR_DB = CACHE_DIR / "live.sqlite3"
+RADAR_MAX_AGE = 2 * 3600
+RADAR_REFRESH = 4

@@ -6,11 +6,15 @@ import logging
 import threading
 import time
 import webbrowser
+from io import BytesIO
 
 from flask import Flask, jsonify, render_template, request, send_file
+from xlsxwriter import Workbook
 
 import config
+from build_excel import write_report
 from demand import METRICS, compute_demand_scores, weights
+from live_market import LiveMarket
 from main import export, load_scan_cache, scan
 from sources import market
 
@@ -18,6 +22,42 @@ app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
 lock = threading.Lock()
 cancel = threading.Event()
+live = LiveMarket(config.RADAR_DB, lock)
+
+
+@app.get("/api/live")
+def live_ranking():
+    data = live.snapshot()
+    rows = data.pop("rows")
+    response = jsonify(**data, count=len(rows), preview=rows[:50], weights=weights(data["history"]))
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.post("/api/live/pause")
+def live_pause():
+    payload = request.get_json()
+    if not isinstance(payload, dict) or type(payload.get("paused")) is not bool:
+        return jsonify(error="Nieprawidłowy stan pauzy."), 400
+    if payload["paused"]:
+        live.paused.set()
+    else:
+        live.paused.clear()
+    return jsonify(paused=live.paused.is_set())
+
+
+@app.get("/download/live.xlsx")
+def live_excel():
+    rows = live.snapshot()["rows"]
+    if not rows:
+        return jsonify(error="Brak aktualnych wyników."), 404
+    output = BytesIO()
+    with Workbook(
+        output, {"in_memory": True, "strings_to_formulas": False, "strings_to_urls": False}
+    ) as wb:
+        write_report(wb, rows, "Rynek na żywo")
+    output.seek(0)
+    return send_file(output, as_attachment=True, download_name="warframe_live.xlsx", max_age=0)
 
 
 class Cancelled(Exception):
@@ -37,7 +77,7 @@ log = logging.getLogger(__name__)
 
 @app.route("/")
 def index():
-    return render_template("index.html", metrics=METRICS)
+    return render_template("index.html", metrics=METRICS, interval=config.RADAR_REFRESH)
 
 
 @app.route("/instructions")
@@ -166,6 +206,17 @@ def download_output():
 if __name__ == "__main__":
     import sys
 
+    from werkzeug.serving import make_server
+
+    server = make_server("127.0.0.1", 8000, app, threaded=True)
+    live.start()
+    print("Warframe Demand Tracker • http://127.0.0.1:8000", flush=True)
     if "--no-browser" not in sys.argv and ("--open" in sys.argv or getattr(sys, "frozen", False)):
         threading.Timer(1, webbrowser.open, args=("http://127.0.0.1:8000",)).start()
-    app.run(host="127.0.0.1", port=8000, debug=False)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        live.stop()
+        server.server_close()
